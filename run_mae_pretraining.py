@@ -14,6 +14,8 @@ from engine_for_pretraining import train_one_epoch
 from utils import NativeScalerWithGradNormCount as NativeScaler
 import utils
 import modeling_pretrain
+import functools
+from engine_for_benchmark import SyntheticVideoLoader, endless_batches, run_benchmark
 
 
 def get_args():
@@ -115,6 +117,28 @@ def get_args():
     parser.add_argument('--dist_on_itp', action='store_true')
     parser.add_argument('--dist_url', default='env://', help='url used to set up distributed training')
 
+    # ---- benchmark / parallelism-strategy options (term project) ----
+    # Defaults keep the original behaviour: plain DDP, normal epoch-based training.
+    parser.add_argument('--strategy', default='ddp', choices=['ddp', 'ckpt', 'powersgd', 'fsdp'],
+                        help='ddp: baseline | ckpt: DDP + activation checkpointing | '
+                             'powersgd: DDP + PowerSGD gradient compression | fsdp: fully sharded data parallel')
+    parser.add_argument('--powersgd_rank', default=1, type=int,
+                        help='matrix rank used by PowerSGD (higher = less compression)')
+    parser.add_argument('--max_steps', default=0, type=int,
+                        help='if > 0: benchmark mode, run this many steps then stop (no checkpoints saved)')
+    parser.add_argument('--synthetic_data', action='store_true',
+                        help='benchmark with random tensors instead of decoding videos')
+    parser.add_argument('--synthetic_num_clips', default=9537, type=int,
+                        help='dataset size assumed for the LR schedule with synthetic data (UCF-101 split 1 train)')
+    parser.add_argument('--init_from', default='', type=str,
+                        help='load model weights (only) from this checkpoint before training')
+    parser.add_argument('--bench_warmup', default=10, type=int,
+                        help='benchmark mode: ignore this many first steps when timing')
+    parser.add_argument('--profile_steps', default=5, type=int,
+                        help='benchmark mode: run torch.profiler on this many final steps (0 = off)')
+    parser.add_argument('--results_dir', default='results', type=str,
+                        help='benchmark mode: folder for the JSON result file')
+
     return parser.parse_args()
 
 
@@ -134,6 +158,18 @@ def get_model(args):
 def main(args):
     utils.init_distributed_mode(args)
 
+    # ---- sanity-check the benchmark/strategy flags ----
+    if args.strategy in ('powersgd', 'fsdp') and not args.distributed:
+        raise SystemExit(f"--strategy {args.strategy} needs more than one process (launch with srun/torchrun)")
+    if (args.strategy == 'fsdp' or args.synthetic_data) and args.max_steps <= 0:
+        # FSDP checkpoint saving and synthetic data are only supported for short benchmark runs.
+        raise SystemExit("--strategy fsdp and --synthetic_data are only supported together with --max_steps")
+    if args.strategy == 'ckpt':
+        # Activation checkpointing: the model already supports it. Each transformer block's
+        # activations are thrown away after the forward pass and recomputed during backward.
+        # Uses less GPU memory, costs roughly one extra forward pass of compute.
+        args.use_checkpoint = True
+
     print(args)
 
     device = torch.device(args.device)
@@ -151,21 +187,35 @@ def main(args):
     args.window_size = (args.num_frames // 2, args.input_size // patch_size[0], args.input_size // patch_size[1])
     args.patch_size = patch_size
 
-    # get dataset
-    dataset_train = build_pretraining_dataset(args)
-
+    # Optionally start from the authors' trained weights (model weights only, no optimizer state).
+    # A trained model should give a low, stable loss (~0.42 at the end of the authors' UCF-101 run),
+    # which is a quick check that data and model are wired up correctly.
+    if args.init_from:
+        # weights_only=False: the authors' file may also store Python objects (e.g. args); we trust it.
+        ckpt = torch.load(args.init_from, map_location='cpu', weights_only=False)
+        state_dict = ckpt.get('model', ckpt.get('module', ckpt))
+        model.load_state_dict(state_dict, strict=True)
+        print("Loaded initial weights from %s" % args.init_from)
 
     num_tasks = utils.get_world_size()
     global_rank = utils.get_rank()
     sampler_rank = global_rank
-
     total_batch_size = args.batch_size * num_tasks
-    num_training_steps_per_epoch = len(dataset_train) // total_batch_size
 
-    sampler_train = torch.utils.data.DistributedSampler(
-        dataset_train, num_replicas=num_tasks, rank=sampler_rank, shuffle=True
-    )
-    print("Sampler_train = %s" % str(sampler_train))
+    if args.synthetic_data:
+        # No video decoding at all: the same random batch is reused every step (see engine_for_benchmark.py).
+        dataset_train, sampler_train = None, None
+        num_training_steps_per_epoch = args.synthetic_num_clips // total_batch_size
+    else:
+        # get dataset
+        dataset_train = build_pretraining_dataset(args)
+
+        num_training_steps_per_epoch = len(dataset_train) // total_batch_size
+
+        sampler_train = torch.utils.data.DistributedSampler(
+            dataset_train, num_replicas=num_tasks, rank=sampler_rank, shuffle=True
+        )
+        print("Sampler_train = %s" % str(sampler_train))
 
 
     if global_rank == 0 and args.log_dir is not None:
@@ -174,14 +224,18 @@ def main(args):
     else:
         log_writer = None
 
-    data_loader_train = torch.utils.data.DataLoader(
-        dataset_train, sampler=sampler_train,
-        batch_size=args.batch_size,
-        num_workers=args.num_workers,
-        pin_memory=args.pin_mem,
-        drop_last=True,
-        worker_init_fn=utils.seed_worker
-    )
+    if args.synthetic_data:
+        data_loader_train = SyntheticVideoLoader(
+            args.batch_size, args.num_frames, args.input_size, args.window_size, args.mask_ratio, device)
+    else:
+        data_loader_train = torch.utils.data.DataLoader(
+            dataset_train, sampler=sampler_train,
+            batch_size=args.batch_size,
+            num_workers=args.num_workers,
+            pin_memory=args.pin_mem,
+            drop_last=True,
+            worker_init_fn=utils.seed_worker
+        )
 
     model.to(device)
     model_without_ddp = model
@@ -198,13 +252,75 @@ def main(args):
     print("Number of training steps = %d" % num_training_steps_per_epoch)
     print("Number of training examples per epoch = %d" % (total_batch_size * num_training_steps_per_epoch))
 
-    if args.distributed:
-        model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[args.gpu], find_unused_parameters=False)
-        model_without_ddp = model.module
+    if args.distributed and args.strategy == 'fsdp':
+        # ---- FSDP: every GPU stores only a 1/N slice of the weights, gradients and optimizer state.
+        # Each transformer Block is its own FSDP unit: its full weights are gathered just before
+        # the block runs and freed right after, so only one block is "whole" at a time.
+        from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
+        from torch.distributed.fsdp.wrap import transformer_auto_wrap_policy
+        from modeling_finetune import Block
 
-    optimizer = create_optimizer(
-        args, model_without_ddp)
-    loss_scaler = NativeScaler()
+        # Work out which weights get weight decay BEFORE wrapping, with exactly the same rule as
+        # optim_factory.get_parameter_groups. (After wrapping, FSDP flattens weights to 1-D,
+        # which would fool that rule into turning weight decay off for almost everything.)
+        skip = model.no_weight_decay()
+        decay_names = {n for n, p in model.named_parameters()
+                       if p.requires_grad and not (len(p.shape) == 1 or n.endswith(".bias") or n in skip)}
+        names_before = {n for n, p in model.named_parameters() if p.requires_grad}
+
+        model = FSDP(
+            model,
+            auto_wrap_policy=functools.partial(transformer_auto_wrap_policy, transformer_layer_cls={Block}),
+            device_id=torch.cuda.current_device(),
+            use_orig_params=True,      # keep the original parameter names (needed for the 2 param groups)
+            sync_module_states=True,   # copy rank 0's weights to all GPUs (DDP does this automatically)
+        )
+        model_without_ddp = model
+
+        names_after = {n for n, p in model.named_parameters() if p.requires_grad}
+        assert names_after == names_before, "FSDP changed parameter names; weight-decay groups would be wrong"
+        param_groups = [
+            {"params": [p for n, p in model.named_parameters() if n in decay_names],
+             "weight_decay": args.weight_decay, "lr_scale": 1.0},
+            {"params": [p for n, p in model.named_parameters() if p.requires_grad and n not in decay_names],
+             "weight_decay": 0.0, "lr_scale": 1.0},
+        ]
+        assert args.opt.lower() == 'adamw', "the FSDP path only rebuilds the AdamW optimizer"
+        opt_args = dict(lr=args.lr, weight_decay=0.0)
+        if args.opt_eps is not None:
+            opt_args['eps'] = args.opt_eps
+        if args.opt_betas is not None:
+            opt_args['betas'] = args.opt_betas
+        optimizer = torch.optim.AdamW(param_groups, **opt_args)
+
+        # Mixed-precision loss scaling must agree across GPUs when each GPU holds different
+        # gradient shards, so FSDP uses its own "sharded" version of the gradient scaler.
+        from torch.distributed.fsdp.sharded_grad_scaler import ShardedGradScaler
+        loss_scaler = NativeScaler()
+        loss_scaler._scaler = ShardedGradScaler()
+    else:
+        if args.distributed:
+            model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[args.gpu], find_unused_parameters=False)
+            model_without_ddp = model.module
+
+            if args.strategy == 'powersgd':
+                # PowerSGD: before the all-reduce, each gradient matrix is squeezed into two thin
+                # low-rank matrices (rank = --powersgd_rank), which are much smaller to send.
+                # "Error feedback" (on by default) remembers what was lost and adds it back next step.
+                from torch.distributed.algorithms.ddp_comm_hooks import powerSGD_hook as powerSGD
+                powersgd_state = powerSGD.PowerSGDState(
+                    process_group=None,
+                    matrix_approximation_rank=args.powersgd_rank,
+                    # The default (1000) means "use normal all-reduce for the first 1000 steps",
+                    # which is longer than a whole benchmark run. Start compressing at step 2.
+                    start_powerSGD_iter=2,
+                )
+                model.register_comm_hook(powersgd_state, powerSGD.powerSGD_hook)
+                print("PowerSGD enabled, rank = %d" % args.powersgd_rank)
+
+        optimizer = create_optimizer(
+            args, model_without_ddp)
+        loss_scaler = NativeScaler()
 
     print("Use step level LR & WD scheduler!")
     lr_schedule_values = utils.cosine_scheduler(
@@ -216,6 +332,14 @@ def main(args):
     wd_schedule_values = utils.cosine_scheduler(
         args.weight_decay, args.weight_decay_end, args.epochs, num_training_steps_per_epoch)
     print("Max WD = %.7f, Min WD = %.7f" % (max(wd_schedule_values), min(wd_schedule_values)))
+
+    if args.max_steps > 0:
+        # ---- benchmark mode: run a fixed number of timed steps, write results/*.json, stop.
+        # No checkpoint is loaded or saved here (that is what makes FSDP easy to support).
+        data_iter = endless_batches(data_loader_train, sampler_train if args.distributed else None)
+        run_benchmark(args, model, data_iter, optimizer, loss_scaler, device,
+                      lr_schedule_values, wd_schedule_values, patch_size[0], args.normlize_target)
+        return
 
     utils.auto_load_model(
         args=args, model=model, model_without_ddp=model_without_ddp, optimizer=optimizer, loss_scaler=loss_scaler)

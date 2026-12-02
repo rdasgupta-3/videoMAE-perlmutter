@@ -1,0 +1,33 @@
+# Keep data, checkpoints, logs and run outputs out of git (CLAUDE.md rule).
+
+# Model checkpoints
+*.pth
+*.pt
+
+# Slurm and training logs (also covers repro/logs/)
+logs/
+*.out
+*.log
+
+# Python cache files
+__pycache__/
+*.pyc
+
+# Data and videos (UCF-101 lives in $SCRATCH/data, never in the repo)
+data/
+UCF-101/
+list_ucf/
+*.avi
+*.mp4
+*.rar
+
+# Large run outputs (training runs, probes, checkpoints).
+# results/ is NOT ignored on purpose: its small JSON result files are kept for grading.
+videomae_runs/
+runs/
+checkpoints/
+# PyTorch profiler traces can be hundreds of MB
+*.pt.trace.json
+
+# Archives (repro.zip was a duplicate copy of repro/)
+*.zip
