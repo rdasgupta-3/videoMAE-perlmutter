@@ -18,6 +18,7 @@
 #SBATCH -J vmae_finetune
 #SBATCH -o logs/%x-%j.out
 
+set -o pipefail   # if training crashes, the job fails too (otherwise tee's success hides it)
 source "$SLURM_SUBMIT_DIR/common.sh"
 
 TAG=${TAG:-authors_pretrain}
@@ -51,7 +52,8 @@ ARGS=(run_class_finetuning.py
   --test_num_segment 5 --test_num_crop 3
   --fc_drop_rate 0.5 --drop_path 0.2
   --use_checkpoint --dist_eval
-  --num_workers 10)
+  --num_workers 10
+  $EXTRA_ARGS)                  # optional extra flags, e.g. EXTRA_ARGS=--enable_deepspeed (empty by default)
 
 if [ -f "$RUN_DIR/EPOCHS.txt" ]; then
   EPOCHS=$(cat "$RUN_DIR/EPOCHS.txt")

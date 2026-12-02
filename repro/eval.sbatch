@@ -17,6 +17,7 @@
 #SBATCH -J vmae_eval
 #SBATCH -o logs/%x-%j.out
 
+set -o pipefail   # if training crashes, the job fails too (otherwise tee's success hides it)
 source "$SLURM_SUBMIT_DIR/common.sh"
 
 if [ -n "$SKIP_IF_DONE" ] && grep -q "Top-1" "$RUNS_DIR/$SKIP_IF_DONE/train_stdout.log" 2>/dev/null; then

@@ -268,7 +268,7 @@ class VisionTransformer(nn.Module):
 
         if self.use_checkpoint:
             for blk in self.blocks:
-                x = checkpoint.checkpoint(blk, x)
+                x = checkpoint.checkpoint(blk, x, use_reentrant=False)  # non-reentrant mode works with DDP (the reentrant one crashed under DDP + find_unused_parameters)
         else:   
             for blk in self.blocks:
                 x = blk(x)

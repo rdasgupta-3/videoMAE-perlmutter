@@ -48,3 +48,13 @@
 - **New J1: 62395653** (1 node × 0:30, debug). This is the test of the fix: expect ranks 0–3 on GPUs 0–3 and about 887 test steps per process.
 - Maximum total now: 0.07 (old J1) + 0.5 + 4.5 + 22 + 14 + 0.75 = **41.82 node-h**.
 - J1 62395653 shows 887 test steps per process, so the rank fix works. Released J2–J5 (`scontrol release`). Dependencies kept: J4 afterany J3, J5 afterany J4.
+
+## 2026-12-02: Layer 1 result, J2 crash, fixes
+- **Layer 1 (J1 62395653): 91.25% top-1, 98.55% top-5** (paper 91.3%). 4 GPUs × 887 steps, test pass 2 min 54 s, whole job 3 min 45 s (0.06 node-h). Our evaluation pipeline matches the paper.
+- **J2 62395358 crashed in 1 min 49 s but Slurm said COMPLETED.** Error on the first backward pass (probe and real run):
+  `RuntimeError: Expected to mark a variable ready only once ... blocks.11.mlp.fc2.weight has been marked as ready twice`.
+  - Cause: `--use_checkpoint` uses PyTorch's *reentrant* activation checkpointing (`checkpoint.checkpoint(blk, x)` in `modeling_finetune.py`), which runs a nested backward pass. Without DeepSpeed, fine-tuning wraps the model in DDP with `find_unused_parameters=True`, so DDP's "gradient ready" hooks fired twice. The authors used DeepSpeed (no PyTorch DDP), so they never hit it. Pretraining (J3) isn't affected: no `--use_checkpoint`, and `find_unused_parameters=False`.
+  - Fix: `checkpoint.checkpoint(blk, x, use_reentrant=False)`. Same computation and memory savings; works with DDP.
+  - Why it looked COMPLETED: `launch ... | tee` returns tee's exit code (0). Fix: `set -o pipefail` in `pretrain/finetune/eval.sbatch` (only for jobs submitted from now on; queued J3–J5 keep their old copies). The crashed probe also made the script fall back to 30 epochs and write `EPOCHS.txt = 30`.
+- `usage_report.sh` with its default start date (Sept 1) fails on this `sacct` ("Too wide of a date range"). Use `bash usage_report.sh 2026-12-01`.
+- Usage at 2026-12-02: **0.16 node-h used** (old J1 0.07, J2 crash 0.03, J1 0.06). Smoke test of the fix: job 62416259 (1 node, debug, TAG=smoke).

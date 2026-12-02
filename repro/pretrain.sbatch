@@ -20,6 +20,7 @@
 #SBATCH -J vmae_pretrain
 #SBATCH -o logs/%x-%j.out
 
+set -o pipefail   # if training crashes, the job fails too (otherwise tee's success hides it)
 source "$SLURM_SUBMIT_DIR/common.sh"
 
 TOTAL_BATCH=192                          # paper: 24 clips/GPU x 8 GPUs; keep this fixed
