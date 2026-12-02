@@ -2,7 +2,7 @@
 # submit_all.sh: submit every job once, linked together, then walk away.
 #
 #   J1  eval      authors' fine-tuned model             1 node   0.5 h  (debug)   Layer 1
-#   J2  finetune  authors' pretrained model             1 node   5 h              Layer 2
+#   J2  finetune  authors' pretrained model             1 node   4.5 h            Layer 2
 #   J3  pretrain  from scratch                          2 nodes  11 h             Layer 3
 #   J4  finetune  OUR pretrained model  (after J3)      2 nodes  7 h              Layer 3
 #   J5  eval      OUR fine-tuned model  (after J4)      1 node   0.75 h  only if J4 ran out of time
@@ -19,18 +19,18 @@ if [ -n "$EMAIL" ]; then MAIL=(--mail-type=END,FAIL --mail-user="$EMAIL"); fi
 cat <<'EOF'
 Plan (maximum node-hours if every job runs to its time limit):
   J1 eval authors' fine-tuned model     1 node  x 0.5 h  =  0.5
-  J2 fine-tune authors' pretrained      1 node  x 5 h    =  5
+  J2 fine-tune authors' pretrained      1 node  x 4.5 h  =  4.5
   J3 pretrain from scratch              2 nodes x 11 h   = 22
   J4 fine-tune our model (after J3)     2 nodes x 7 h    = 14
   J5 eval our model (after J4, if needed) 1 node x 0.75 h  =  0.75
-  TOTAL MAXIMUM                                           = 42.25 node-hours
+  TOTAL MAXIMUM                                           = 41.75 node-hours
 Check you have at least this much left on iris.nersc.gov (project m4431, your user row).
 EOF
 read -r -p "Submit all 5 jobs now? (y/n) " ok
 [ "$ok" = "y" ] || { echo "Nothing submitted."; exit 0; }
 
 J1=$(sbatch --parsable "${MAIL[@]}" eval.sbatch)
-J2=$(sbatch --parsable "${MAIL[@]}" -N 1 -t 05:00:00 \
+J2=$(sbatch --parsable "${MAIL[@]}" -N 1 -t 04:30:00 \
        --export=ALL,TAG=authors_pretrain finetune.sbatch)
 J3=$(sbatch --parsable "${MAIL[@]}" -N 2 -t 11:00:00 pretrain.sbatch)
 J4=$(sbatch --parsable "${MAIL[@]}" -N 2 -t 07:00:00 --dependency=afterany:"$J3" \
