@@ -29,7 +29,7 @@
 #SBATCH --job-name=vmae-bench
 #SBATCH --output=logs/bench_%j.out
 set -eo pipefail
-module load pytorch
+module load pytorch/2.13.0          # pinned, same as common.sh (your --user packages need 2.13.0)
 export PYTHONUNBUFFERED=1   # print progress lines immediately
 export OMP_NUM_THREADS=1    # same as the authors' launch script
 cd "$SLURM_SUBMIT_DIR"
@@ -73,6 +73,11 @@ python -c "import torch; print('torch', torch.__version__, '| GPUs on this node:
 export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
 export MASTER_PORT=${MASTER_PORT:-29500}
 mkdir -p results
+# Record GPU utilization every 5 s on every node, for the GPU slide (small CSVs, kept in results/).
+GPU_DIR=results/gpu_bench_${SLURM_JOB_ID}; mkdir -p "$GPU_DIR"
+srun --overlap --nodes=$NODES --ntasks-per-node=1 --gpus-per-node=$GPUS_PER_NODE bash -c \
+  "nvidia-smi --query-gpu=timestamp,index,utilization.gpu,memory.used --format=csv -l 5 > $GPU_DIR/gpu_\$(hostname).csv" &
+MONITOR_PID=$!
 
 # Model / optimizer settings below are the authors' UCF-101 settings (scripts/ucf101/.../pretrain.sh).
 srun --nodes=$NODES --ntasks=$((NODES*GPUS_PER_NODE)) --ntasks-per-node=$GPUS_PER_NODE --distribution=block \
@@ -98,5 +103,6 @@ srun --nodes=$NODES --ntasks=$((NODES*GPUS_PER_NODE)) --ntasks-per-node=$GPUS_PE
         --epochs 3201 \
         --no_auto_resume \
         $EXTRA_ARGS
+kill $MONITOR_PID 2>/dev/null || true   # stop the GPU logger (|| true: never fail the job because of the logger)
 
 echo "== bench finished $(date) =="
