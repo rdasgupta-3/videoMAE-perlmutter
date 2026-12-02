@@ -25,3 +25,26 @@
 - **A. Our own checkpoints couldn't be loaded.** Since PyTorch 2.6, `torch.load` by default only accepts files that contain nothing but weights. VideoMAE's `save_model` also stores `args`, so loading failed with `UnpicklingError`. J4 (fine-tuning our pretrained model), J5, and every auto-resume would have crashed at the start. The authors' two checkpoints contain only weights and load fine, which is why we hadn't noticed. Fix: `weights_only=False` in `run_class_finetuning.py` (`--finetune`) and `utils.py` (`auto_load_model`). We trust these files because we made them. Tested on CPU: save like `save_model`, then load through both patched paths. The weights, epoch and optimizer state came back correctly, and plain `torch.load` still fails, as expected.
 - **B. J5 would have tested `checkpoint-best.pth`.** Fine-tuning saves a "best" checkpoint, chosen by accuracy on `val.csv`, and for UCF-101 `val.csv` is the same file as `test.csv`. `resolve_latest` sorted that file last, so J5 would have reported a model chosen by its test score, which makes the accuracy look better than it is. Fix: `resolve_latest` now only looks at numbered checkpoints (`checkpoint-[0-9]*.pth`).
 - `eval.sbatch` matches the authors' test settings (16×4 frames, 224 px, 5 segments × 3 crops). The flags it leaves out only matter during training.
+
+## 2026-12-01: job chain submitted (from a second terminal, 21:20)
+
+| Job | Slurm ID | What | Nodes × limit | Depends on |
+|---|---|---|---|---|
+| J1 | 62395357 | Eval authors' fine-tuned model (Layer 1) | 1 × 0:30 (debug) | none (started 21:21) |
+| J2 | 62395358 | Fine-tune authors' pretrained model (Layer 2) | 1 × 5:00 | none |
+| J3 | 62395360 | Pretrain from scratch (Layer 3) | 2 × 11:00 | none |
+| J4 | 62395362 | Fine-tune our pretrained model | 2 × 7:00 | afterany J3 |
+| J5 | 62395364 | Eval our fine-tuned model (if J4 timed out) | 1 × 0:45 | afterany J4 |
+
+**Problem found in J1's log (21:2x): the 4 processes don't split the work.** All four print `distributed init (rank 0) ... gpu 0` and `world_size=1`, so each one runs the full test set (3,547 steps) on GPU 0. The ETA is about 52 min against a 30-min limit.
+- Cause: VideoMAE's `utils.init_distributed_mode` checks `SLURM_PROCID` *before* torchrun's `RANK`/`WORLD_SIZE`. `node_run.sh` runs under `srun` with one task per node, so every torchrun child sees `SLURM_PROCID=0` (node 1: 1), `SLURM_LOCALID=0` and `SLURM_NTASKS=1` (2 on 2 nodes), and those overwrite torchrun's correct values.
+- Effect: all jobs are affected (J2: 4 copies of 1-GPU training on one GPU; J3/J4: 8 processes claiming only ranks 0/1, which probably crashes or hangs).
+- Status and fix: see the next entry.
+
+## 2026-12-01: fix for the rank problem and new J1
+- Held J2–J5 (`scontrol hold`). Cancelled the old J1 62395357 after 4 min 13 s (about 0.07 node-h). Its GPU log confirms the bug: GPU 0 at 100%, GPUs 1–3 at 0% (5 MiB).
+- Fix in `repro/node_run.sh`: `unset SLURM_PROCID SLURM_LOCALID SLURM_NTASKS` just before `torchrun`. VideoMAE then uses torchrun's `RANK`/`WORLD_SIZE`/`LOCAL_RANK`. The authors' code is unchanged. Held jobs read `node_run.sh` from disk when they start, so they pick up the fix without being resubmitted.
+- J2 62395358 time limit lowered from 5:00 to **4:30** (it sizes its epochs to the time it has).
+- **New J1: 62395653** (1 node × 0:30, debug). This is the test of the fix: expect ranks 0–3 on GPUs 0–3 and about 887 test steps per process.
+- Maximum total now: 0.07 (old J1) + 0.5 + 4.5 + 22 + 14 + 0.75 = **41.82 node-h**.
+- J1 62395653 shows 887 test steps per process, so the rank fix works. Released J2–J5 (`scontrol release`). Dependencies kept: J4 afterany J3, J5 afterany J4.

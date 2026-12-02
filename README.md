@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Official PyTorch Implementation of VideoMAE (NeurIPS 2022 Spotlight).
 
 ![VideoMAE Framework](figs/videomae.jpg)
@@ -144,3 +145,6 @@ If you think this project is helpful, please feel free to leave a star⭐️ and
   year={2022}
 }
 ```
+=======
+# videoMAE-perlmutter
+>>>>>>> origin/main
