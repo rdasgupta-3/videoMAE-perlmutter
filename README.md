@@ -1,6 +1,6 @@
 # Reproducing VideoMAE on UCF-101 on Perlmutter
 
-Course project for **Distributed Deep Learning** (Professor Zhang). Rishita Dasgupta, group "The Transformers".
+Course project for **Distributed Deep Learning** (Professor Zhang). Rishita Dasgupta, Sakshini Ganesh, Emma Zafrir, group "The Transformers".
 
 This repository is a fork of the official [VideoMAE](https://github.com/MCG-NJU/VideoMAE) code (Tong et al., NeurIPS 2022).
 The authors' original README is kept unchanged in [VIDEOMAE_README.md](VIDEOMAE_README.md).
