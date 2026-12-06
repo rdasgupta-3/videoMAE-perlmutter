@@ -74,23 +74,72 @@ Earlier in the project I also added `bench.sbatch` and `engine_for_benchmark.py`
 
 ## Results
 
-*To be filled in when the jobs finish.*
+All accuracies use the paper's multi-view test: 5 segments × 3 crops on UCF-101 split 1 (3,783 test videos). For UCF-101, `val.csv` and `test.csv` are the same file, so we report the accuracy after the **last** epoch, never `checkpoint-best.pth`.
 
-| Layer | Model | Epochs (pretrain / fine-tune) | Top-1 (5×3 views) | Paper |
+### Accuracy
+
+| Layer | Model | Pretraining epochs | Fine-tuning epochs | Top-1 | Top-5 | Paper top-1 |
+|---|---|---|---|---|---|---|
+| 1 | Authors' fine-tuned model, our evaluation | 3,200 (authors) | 100 (authors) | **91.25%** | 98.55% | 91.3% |
+| 2 | Authors' pretrained model + our fine-tuning | 3,200 (authors) | 67 | **88.58%** | 98.36% | 91.3% |
+| 3 | Our pretraining (`checkpoint-949`) + our fine-tuning | 950 | 100 | **87.42%** | 98.10% | 91.3% |
+| 3b | Our longer pretraining (`checkpoint-2149`) + our fine-tuning | 2,150 | 100 | **88.45%** | 98.15% | 91.3% |
+
+Layers 3 and 3b use identical fine-tuning (same settings, 100 epochs, 2 nodes); only the pretraining length differs. Checkpoint numbers count from 0, so `checkpoint-949` is the model after 950 epochs.
+
+### Pretraining: epochs reached, and the hang at epoch 974
+
+The self-sizing job planned **2,200** of the paper's **3,200** epochs (17 s per epoch on 2 nodes). Pretraining reached **2,190 epochs** (last logged epoch 2189). The last saved checkpoint is `checkpoint-2149.pth`, which Layer 3b used.
+
+- **The hang:** the first pretraining job (62395360) stopped after epoch 973. One node's 4 processes never started epoch 974. The other node waited at the gradient all-reduce until NCCL's 10-minute timeout (`OpType=ALLREDUCE ... Timeout(ms)=600000`). There was no Python traceback; the cause looks like a CPU-side stall on one node, possibly in data loading, but this is unconfirmed. Slurm reported COMPLETED because `| tee` hid the exit code, so we added `set -o pipefail` to the scripts.
+- **The resume:** job 62436090 resumed from `checkpoint-949.pth` with the same 2,200-epoch learning-rate schedule. It repeated epochs 950–973 and stopped at its time limit after epoch 2189.
+- **Hang protection added afterwards:**
+  - A watchdog in `repro/common.sh` stops training after 300 s with no output and restarts it up to twice from the newest checkpoint.
+  - `srun --kill-on-bad-exit=1` stops all nodes when one fails.
+  - No hang happened after this was added.
+
+### GPU usage
+
+From Slurm (`bash repro/usage_report.sh 2026-12-01`): **38.93 node-hours = 155.72 GPU-hours** in total (1 node = 4 A100 40 GB GPUs).
+
+GPU utilization comes from `nvidia-smi` every 5 s on every node (`bash repro/final_report.sh`). "While running" leaves out 0% samples from start-up and shutdown.
+
+| Run | Slurm job(s) | Nodes | Node-hours | GPU-hours | Mean GPU util. (whole job / while running) | Peak GPU memory |
+|---|---|---|---|---|---|---|
+| Layer 1 eval | 62395653 | 1 | 0.06 | 0.24 | 38.7% / 82.7% | 26.3 GiB |
+| Layer 2 fine-tune | 62416465 | 1 | 4.17 | 16.68 | 82.5% / 97.9% | 20.2 GiB |
+| Pretraining (both jobs) | 62395360 + 62436090 | 2 | 10.72 + 11.51 = 22.23 | 88.92 | 68.6% / 88.2% | 24.5 GiB |
+| Layer 3 fine-tune | 62395362 | 2 | 5.89 | 23.56 | 89.2% / 97.8% | 18.7 GiB |
+| Layer 3b fine-tune | 62488065 | 2 | 5.66 | 22.64 | 89.2% / 98.1% | 18.7 GiB |
+| Tests, failed runs, benchmarks | 7 small jobs | 1–2 | 0.92 | 3.68 | | |
+
+- **Pretraining whole-job utilization is lower** because of:
+  - the ~48-minute hang, when one node's GPUs sat at 0%
+  - the speed probe at the start of the first job
+- **Layer 1:** this is a short evaluation, so start-up time weighs heavily in the whole-job number.
+
+### Scaling benchmark (pretraining, DDP, 24 clips per GPU)
+
+From `results/ddp_1n_b24_real_62417249.json` and `results/ddp_2n_b24_real_62418146.json`. Each run timed 2,485 steps on real UCF-101 data.
+
+| Nodes (GPUs) | Global batch | Mean step time | Throughput | Peak memory per GPU (PyTorch) |
 |---|---|---|---|---|
-| 1 | Authors' fine-tuned | 3200 / 100 (authors) | _TBD_ | 91.3% |
-| 2 | Authors' pretrained, our fine-tuning | 3200 (authors) / _TBD_ | _TBD_ | 91.3% |
-| 3 | Our pretraining + our fine-tuning | _TBD_ / _TBD_ | _TBD_ | 91.3% |
+| 1 (4) | 96 | 0.286 s | 335.3 clips/s | 21.18 GB |
+| 2 (8) | 192 | 0.334 s | 574.9 clips/s | 21.18 GB |
 
-| Run | Slurm job | Node-hours | GPU-hours | Avg GPU util. | Peak GPU memory |
-|---|---|---|---|---|---|
-| J1 eval | _TBD_ | | | | |
-| J2 fine-tune | _TBD_ | | | | |
-| J3 pretrain | _TBD_ | | | | |
-| J4 fine-tune | _TBD_ | | | | |
-| J5 eval (if run) | _TBD_ | | | | |
+- **Speed-up 1.71× for 2× the GPUs**, i.e. **85.7% weak-scaling efficiency** (574.9 / (2 × 335.3)).
+- The extra 0.048 s per step on 2 nodes comes from all-reduce communication between nodes and from video loading.
 
-Plots: pretraining loss curve and fine-tuning accuracy per epoch: _TBD_.
+### Differences from the paper
+
+1. **Fewer pretraining epochs:** 2,190 reached (2,200 planned) instead of 3,200, to fit the 43 node-hour budget. Layer 3 used 950; Layer 3b used 2,150.
+2. **Fewer fine-tuning epochs for Layer 2:** 67 instead of 100. The self-sizing job fit what its 4.5 h limit allowed on 1 node (189 s per epoch).
+3. **PyTorch AMP instead of DeepSpeed fp16** for fine-tuning. DeepSpeed 0.19.4 installs, but its FusedAdam optimizer is compiled on first use. The build called the system compiler (GCC 7.5), which rejects the C++ standard PyTorch 2.13 needs:
+   `c++: error: unrecognized command line option '-std=c++20'`.
+   AMP uses the same fp16 mixed precision with dynamic loss scaling.
+4. **Gradient accumulation for Layer 2:** the paper's batch of 128 clips per step comes from 16 clips × 8 GPUs. Layer 2 ran on 1 node (4 GPUs), so it used 16 clips × 4 GPUs × 2 accumulation steps (`update_freq=2`). That gives the same 128 clips per optimizer step. Layers 3 and 3b ran on 2 nodes with `update_freq=1`.
+
+Plots (pretraining loss curve, fine-tuning accuracy per epoch): _TBD_.
 
 ## Credit and license
 
