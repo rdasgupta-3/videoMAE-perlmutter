@@ -31,3 +31,7 @@ checkpoints/
 
 # Archives (repro.zip was a duplicate copy of repro/)
 *.zip
+
+# Local environments and checkpoint directories
+ckpts/
+venv*/

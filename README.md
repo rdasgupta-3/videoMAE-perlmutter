@@ -157,3 +157,7 @@ If you use this work, please cite the original paper:
   year={2022}
 }
 ```
+
+## Single-node UCF-101 fine-tuning
+
+[`perlmutter_ucf101/`](perlmutter_ucf101/README.md) provides a self-contained NERSC environment setup, UCF-101 Split 1 data preparation, and debug/production scripts for four-GPU fine-tuning. It complements `repro/`'s multi-stage pretraining, fine-tuning, and evaluation pipeline with a direct fine-tuning workflow.
