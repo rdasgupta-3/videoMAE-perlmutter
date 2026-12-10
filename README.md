@@ -114,8 +114,8 @@ GPU utilization comes from `nvidia-smi` every 5 s on every node (`bash repro/fin
 | Tests, failed runs, benchmarks | 7 small jobs | 1–2 | 0.92 | 3.68 | | |
 
 - **Pretraining whole-job utilization is lower** because of:
-  - the ~48-minute hang, when one node's GPUs sat at 0%
-  - the speed probe at the start of the first job
+  - the ~48-minute hang, when one node's GPUs sat at 0%.
+  - the speed probe at the start of the first job.
 - **Layer 1:** this is a short evaluation, so start-up time weighs heavily in the whole-job number.
 
 ### Scaling benchmark (pretraining, DDP, 24 clips per GPU)
