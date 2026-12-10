@@ -31,3 +31,5 @@ checkpoints/
 
 # Archives (repro.zip was a duplicate copy of repro/)
 *.zip
+CLAUDE.md
+repro/SPEC.md

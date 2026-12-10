@@ -1,0 +1,54 @@
+===== Accuracy (paper: 91.3% top-1) =====
+/pscratch/sd/r/rdasgup/videomae_runs/finetune_authors_pretrain/train_stdout.log:Accuracy of the network on the 56745 test videos: Top-1: 88.58%, Top-5: 98.36%
+/pscratch/sd/r/rdasgup/videomae_runs/finetune_own_pretrain_long/train_stdout.log:Accuracy of the network on the 56745 test videos: Top-1: 88.45%, Top-5: 98.15%
+/pscratch/sd/r/rdasgup/videomae_runs/finetune_own_pretrain/train_stdout.log:Accuracy of the network on the 56745 test videos: Top-1: 87.42%, Top-5: 98.10%
+/pscratch/sd/r/rdasgup/videomae_runs/eval_authors_finetune/eval_stdout.log:Accuracy of the network on the 56745 test videos: Top-1: 91.25%, Top-5: 98.55%
+
+===== Epochs actually used (paper: 3200 pretraining, 100 fine-tuning) =====
+finetune_authors_pretrain_crashed_62395358: 30 epochs
+finetune_authors_pretrain: 67 epochs
+finetune_own_pretrain: 100 epochs
+finetune_own_pretrain_long: 100 epochs
+finetune_smoke_ds: 30 epochs
+pretrain_main: 2200 epochs
+
+===== GPU utilization and memory per run =====
+--- eval_authors_finetune
+Samples: 368
+Mean GPU utilization (whole job):        38.7%
+Mean GPU utilization (while running):    82.7%
+Peak GPU memory used: 26.3 GiB of 40 GiB
+--- finetune_authors_pretrain
+Samples: 11648
+Mean GPU utilization (whole job):        82.5%
+Mean GPU utilization (while running):    97.9%
+Peak GPU memory used: 20.2 GiB of 40 GiB
+--- finetune_authors_pretrain_crashed_62395358
+Samples: 28
+Mean GPU utilization (whole job):        7.6%
+Mean GPU utilization (while running):    26.8%
+Peak GPU memory used: 11.8 GiB of 40 GiB
+--- finetune_own_pretrain
+Samples: 16380
+Mean GPU utilization (whole job):        89.2%
+Mean GPU utilization (while running):    97.8%
+Peak GPU memory used: 18.7 GiB of 40 GiB
+--- finetune_own_pretrain_long
+Samples: 16260
+Mean GPU utilization (whole job):        89.2%
+Mean GPU utilization (while running):    98.1%
+Peak GPU memory used: 18.7 GiB of 40 GiB
+--- finetune_smoke_ds
+Samples: 28
+Mean GPU utilization (whole job):        0.9%
+Mean GPU utilization (while running):    3.6%
+Peak GPU memory used: 1.5 GiB of 40 GiB
+--- pretrain_main
+Samples: 63728
+Mean GPU utilization (whole job):        68.6%
+Mean GPU utilization (while running):    88.2%
+Peak GPU memory used: 24.5 GiB of 40 GiB
+
+===== GPU hours =====
+
+TOTAL: 0.00 node-hours = 0.00 GPU-hours (4 GPUs per node)

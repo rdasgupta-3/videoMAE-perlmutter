@@ -26,11 +26,69 @@ export PYTHONUNBUFFERED=1     # print logs immediately (the speed probe reads th
 GPUS=$((SLURM_NNODES * 4))    # Perlmutter GPU nodes have 4 A100s each
 
 # The command that starts node_run.sh once on every node (node_run.sh starts the 4 GPU processes).
+# --kill-on-bad-exit=1: if the task on one node fails, Slurm stops the other nodes right away
+# instead of leaving them waiting.
 SRUN_CMD=(srun --nodes="$SLURM_NNODES" --ntasks-per-node=1 --cpus-per-task=128
-          "$SLURM_SUBMIT_DIR/node_run.sh")
+          --kill-on-bad-exit=1 "$SLURM_SUBMIT_DIR/node_run.sh")
+
+# ---- Hang protection (added after J3 62395360 hung for 48 min at epoch 974) ----
+HANG_LIMIT=${HANG_LIMIT:-300}     # seconds with no new output line = "hung" (normal gaps are < 30 s)
+MAX_RELAUNCH=${MAX_RELAUNCH:-2}   # how many times to restart after a hang, within the same job
+WATCH_EVERY=${WATCH_EVERY:-30}    # how often (seconds) the watchdog checks
+
+# run_with_watchdog <python script> <args...>: run training once. Every output line also
+# refreshes a small "heartbeat" file. If no line arrives for HANG_LIMIT seconds,
+# stop the training step and return 99 (meaning "killed because of a hang").
+run_with_watchdog() {
+  local hb pid silent
+  hb=$(mktemp)                                    # heartbeat file on the local disk, not Lustre
+  # Start training in the background. Each line is printed as usual (so tee still logs it)
+  # and also written to the heartbeat file, which updates the file's "last modified" time.
+  "${SRUN_CMD[@]}" "$@" > >(while IFS= read -r line; do
+                               printf '%s\n' "$line"            # pass the line on to tee
+                               printf '%s\n' "$line" > "$hb"    # refresh the heartbeat
+                             done) 2>&1 &
+  pid=$!                                          # process ID of srun
+  while kill -0 "$pid" 2>/dev/null; do            # while training is still running
+    sleep "$WATCH_EVERY"
+    silent=$(( $(date +%s) - $(stat -c %Y "$hb") ))   # seconds since the last output line
+    if [ "$silent" -gt "$HANG_LIMIT" ]; then
+      echo "WATCHDOG: no output for ${silent} s -> treating this as a hang, stopping training"
+      kill -TERM "$pid"; sleep 1; kill -TERM "$pid" 2>/dev/null   # 2 signals = srun stops the step
+      for _ in $(seq 60); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+      if kill -0 "$pid" 2>/dev/null && [ -n "$SLURM_JOB_ID" ]; then  # still alive: force-kill the step
+        squeue -h -s -j "$SLURM_JOB_ID" -o %i | grep -vE '\.(batch|extern)$' \
+          | xargs -r scancel --signal=KILL
+      fi
+      wait "$pid" 2>/dev/null; rm -f "$hb"
+      return 99
+    fi
+  done
+  wait "$pid"; local status=$?                    # training ended by itself: keep its exit code
+  rm -f "$hb"; return "$status"
+}
 
 # launch <python script> <args...>: run training on all nodes and wait for it to finish.
-launch() { "${SRUN_CMD[@]}" "$@"; }
+# After a hang, it starts training again (up to MAX_RELAUNCH times). VideoMAE's auto-resume
+# then continues from the newest checkpoint-*.pth in the output folder.
+# A normal crash (a real error) is NOT retried: it would just fail the same way again.
+launch() {
+  local attempt=0 status
+  while true; do
+    run_with_watchdog "$@"; status=$?
+    [ "$status" -ne 99 ] && return "$status"      # finished or crashed: done
+    attempt=$((attempt + 1))
+    if [ "$attempt" -gt "$MAX_RELAUNCH" ]; then
+      echo "WATCHDOG: hung $attempt times, giving up"; return 1
+    fi
+    if [ -n "$SLURM_JOB_ID" ] && [ "$(time_left_sec)" -lt 900 ]; then
+      echo "WATCHDOG: less than 15 min left, not restarting"; return 1
+    fi
+    echo "WATCHDOG: restart $attempt of $MAX_RELAUNCH (resumes from the newest checkpoint)"
+    sleep 30                                      # let the GPUs free their memory
+    export MASTER_PORT=$((29500 + attempt))       # fresh port, in case the old one is still held
+  done
+}
 
 # time_left_sec: how many seconds this job has before Slurm's time limit stops it.
 time_left_sec() {
