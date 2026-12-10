@@ -31,5 +31,11 @@ checkpoints/
 
 # Archives (repro.zip was a duplicate copy of repro/)
 *.zip
+
+# Local-only project instructions (not shared)
 CLAUDE.md
 repro/SPEC.md
+
+# Local environments and checkpoint directories
+ckpts/
+venv*/

@@ -1,0 +1,45 @@
+"""Run from the repository root: python plot_gpu_trace.py"""
+import csv
+from datetime import datetime
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+
+source = Path("results/gpu_bench_62417249/gpu_nid008696.csv")
+with source.open() as stream:
+    rows = list(csv.reader(stream))[1:]
+
+timestamps = {}
+utilization = {}
+memory = {}
+for stamp, index, util, mem in rows:
+    gpu = int(index)
+    timestamps.setdefault(gpu, []).append(datetime.fromisoformat(stamp.replace("/", "-")))
+    utilization.setdefault(gpu, []).append(int(util.split()[0]))
+    memory.setdefault(gpu, []).append(int(mem.split()[0]) / 1024)
+
+start = min(times[0] for times in timestamps.values())
+seconds = np.array([(time - start).total_seconds() for time in timestamps[0]])
+edges = np.r_[seconds - 2.5, seconds[-1] + 2.5]
+fig, (heat, mem) = plt.subplots(2, 1, figsize=(11, 6), sharex=True,
+                                gridspec_kw={"height_ratios": [2, 1]})
+fig.subplots_adjust(left=.12, right=.84, top=.79, bottom=.14, hspace=.35)
+fig.text(.12, .92, "Four GPUs kept their memory while utilization dipped", size=20, weight="bold")
+fig.text(.12, .855, "Perlmutter  /  VideoMAE DDP benchmark 62417249  /  sampled every 5 seconds", size=12)
+devices = sorted(utilization)
+mesh = heat.pcolormesh(edges, np.arange(5), [utilization[i] for i in devices],
+                       cmap="viridis", vmin=0, vmax=100, shading="flat")
+heat.set_yticks(np.arange(4) + .5, [f"GPU {i}" for i in devices])
+heat.invert_yaxis()
+bar = fig.colorbar(mesh, cax=fig.add_axes([.865,.48,.013,.30]))
+bar.set_label("Utilization (%)")
+for i in devices:
+    mem.step(seconds, memory[i], where="mid", linewidth=2, color="#325889")
+mem.set(ylabel="Used memory\n(GiB per GPU)", xlabel="Seconds since first sample", ylim=(-1,28))
+mem.text(32, 19, "All four traces overlap at 24.55 GiB", fontsize=10)
+for axis in (heat, mem):
+    axis.axvline(seconds[21], color="#d34132", linestyle="--", linewidth=1.3)
+mem.text(seconds[21]+2, 4, "105 s", color="#a73328")
+mem.spines[["top","right"]].set_visible(False)
+fig.savefig("gpu_trace.png", dpi=180)
