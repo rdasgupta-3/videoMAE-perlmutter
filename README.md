@@ -2,6 +2,11 @@
 
 Course project for **Distributed Deep Learning** (Professor Zhang). Rishita Dasgupta, Sakshini Ganesh, Emma Zafrir, group "The Transformers".
 
+
+https://github.com/user-attachments/assets/8c7db7f4-8056-4233-959a-3234e30fc8ce
+
+
+
 This repository is a fork of the official [VideoMAE](https://github.com/MCG-NJU/VideoMAE) code (Tong et al., NeurIPS 2022).
 The authors' original README is kept unchanged in [VIDEOMAE_README.md](VIDEOMAE_README.md).
 
